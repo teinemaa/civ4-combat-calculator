@@ -651,7 +651,7 @@
           <div style="border-bottom: 1px solid rgba(139,26,14,0.18);">
             <div class="grid overflow-y-auto scroll-thin" style="grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); max-height: 210px; padding: 6px;">
               <template x-for="unit in availableAttackerUnits" :key="unit.id">
-                <button @click="addAttackerById(unit.id)"
+                <button @click="addAttackerById(unit.id, $event.ctrlKey)"
                         @mouseenter="showTooltip(unit, $event)"
                         @mousemove="moveTooltip($event)"
                         @mouseleave="hideTooltip()"
@@ -701,9 +701,9 @@
                              style="width:18px; height:20px; color:#6b4c2a; background: rgba(245,236,202,0.9); border-color: rgba(139,105,20,0.3);">
                     </template>
                     <button @click="decrementCount(attackerStack, idx)"
-                            :disabled="unit.count <= 1"
+                            :disabled="unit.count <= 0"
                             class="count-arrow-btn cursor-pointer"
-                            :class="unit.count <= 1 ? 'disabled' : ''">
+                            :class="unit.count <= 0 ? 'disabled' : ''">
                       <i class="ph-fill ph-triangle" style="font-size:0.75rem; transform:rotate(180deg); position:relative; top:1px;"></i>
                     </button>
                   </div>
@@ -819,6 +819,13 @@
         <!-- ════════════════ SIMULATION / RESULTS CENTER PANEL ════════════════ -->
         <div class="order-3 xl:order-2 lg:col-span-2 xl:col-span-1 xl:border-r flex flex-col min-w-0"
              style="background: linear-gradient(180deg, #3a2010 0%, #2c1810 40%, #201008 100%); border-color: #c8a020; min-height: 300px;">
+
+					<!-- Swap stacks -->
+					<div class="flex justify-center pt-3">
+						<button @click="swapStacks()" class="civ-btn px-3 py-1.5 text-xs font-bold tracking-wide">
+							⇄
+						</button>
+					</div>
 
           <!-- Simulation header -->
           <div class="px-4 pt-4 pb-3 text-center" style="border-bottom: 1px solid rgba(200,160,32,0.25);">
@@ -1056,7 +1063,7 @@
           <div style="border-bottom: 1px solid rgba(26,58,139,0.18);">
             <div class="grid overflow-y-auto scroll-thin" style="grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); max-height: 210px; padding: 6px;">
               <template x-for="unit in availableUnits" :key="unit.id">
-                <button @click="addDefenderById(unit.id)"
+                <button @click="addDefenderById(unit.id, $event.ctrlKey)"
                         @mouseenter="showTooltip(unit, $event)"
                         @mousemove="moveTooltip($event)"
                         @mouseleave="hideTooltip()"
@@ -1106,9 +1113,9 @@
                              style="width:18px; height:20px; color:#6b4c2a; background: rgba(245,236,202,0.9); border-color: rgba(139,105,20,0.3);">
                     </template>
                     <button @click="decrementCount(defenderStack, idx)"
-                            :disabled="unit.count <= 1"
+                            :disabled="unit.count <= 0"
                             class="count-arrow-btn cursor-pointer"
-                            :class="unit.count <= 1 ? 'disabled' : ''">
+                            :class="unit.count <= 0 ? 'disabled' : ''">
                       <i class="ph-fill ph-triangle" style="font-size:0.75rem; transform:rotate(180deg); position:relative; top:1px;"></i>
                     </button>
                   </div>

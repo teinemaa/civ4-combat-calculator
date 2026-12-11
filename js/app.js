@@ -16,6 +16,45 @@ function buildFreePromotions(unit) {
   return result;
 }
 
+// fortsnek: State serialisation utils
+async function compress(byteArray) {
+  const cs = new CompressionStream("deflate-raw");
+  const writer = cs.writable.getWriter();
+  writer.write(byteArray);
+  writer.close();
+  return await new Response(cs.readable).arrayBuffer();
+}
+
+async function decompress(byteArray) {
+  const cs = new DecompressionStream("deflate-raw");
+  const writer = cs.writable.getWriter();
+  writer.write(byteArray);
+  writer.close();
+  return await new Response(cs.readable).arrayBuffer();
+}
+
+const kAttackPenaltyOptions = [
+  { id: 'none',       short: 'Normal',             icon: 'ph-check' },
+  { id: 'river',      short: 'River +25%',         icon: 'ph-waves' },
+  { id: 'amphibious', short: 'Amphibious +50%',    icon: 'ph-sailboat' },
+];
+
+// fortsnek: State serialisation constants
+const kStateSerialisationVersion = 1;
+// NOTE: Version should be incremented if this changes! And support old versions, probably by appending strings only.
+const kStateSerialisationStringLists = {
+  attackMode: ["none", "stack", "ordered"],
+  combatType: ["none", "land", "city", "sea"],
+  // getOwnPropertyNames should have a standard ordering since ES2015.
+  terrain: Object.getOwnPropertyNames(TERRAIN_BONUSES),
+  seaTerrain: Object.getOwnPropertyNames(SEA_TERRAIN_BONUSES),
+  cityBuildings: Object.getOwnPropertyNames(CITY_BUILDING_BONUSES),
+  cityCulture: Object.getOwnPropertyNames(CITY_CULTURE_BONUSES),
+  attackPenalty: kAttackPenaltyOptions.map(x => x.id),
+  units: UNITS.map(x => x.id),
+  promotions: PROMOTIONS.map(x => x.id),
+};
+
 export function combatCalculator() {
   return {
     // Data
@@ -43,11 +82,14 @@ export function combatCalculator() {
     cityBuildings: 'none',
     cityCulture: 'none',
     attackPenalty: 'none',
-    attackPenaltyOptions: [
-      { id: 'none',       short: 'Normal',             icon: 'ph-check' },
-      { id: 'river',      short: 'River +25%',         icon: 'ph-waves' },
-      { id: 'amphibious', short: 'Amphibious +50%',    icon: 'ph-sailboat' },
-    ],
+    attackPenaltyOptions: kAttackPenaltyOptions,
+
+    // fortsnek: Remember previous context when swapping stacks.
+    attackCombatType: 'land',
+    attackTerrain: 'flat',
+  
+    // fortsnek: Descriptive title
+    initialTitle: document.title,
 
     // Drag and drop
     dragSide: null,
@@ -95,29 +137,39 @@ export function combatCalculator() {
     results: null,
 
     // Add unit to stack by id
-    addAttackerById(id) {
+    addAttackerById(id, isPrepend = false) {
       const unit = UNITS.find(u => u.id === id);
       if (!unit) return;
       const freePromos = buildFreePromotions(unit);
-      this.attackerStack.push({
+
+      const entry = {
         ...unit,
         hp: COMBAT_GLOBALS.maxHP,
         promotions: freePromos,
         _freePromoIds: new Set(freePromos.map(p => p.id)),
+        fortificationBonus: 0, // fortsnek: Always have this member to simplify code.
         count: 1,
         editingCount: false,
         editingStrength: false,
         editingHP: false,
         instanceId: Date.now() + Math.random(),
-      });
+      };
+
+      if (isPrepend) {
+        this.attackerStack.unshift(entry);
+      } else {
+        this.attackerStack.push(entry);
+      }
+
       this.autoSimulate();
     },
 
-    addDefenderById(id) {
+    addDefenderById(id, isPrepend = false) {
       const unit = UNITS.find(u => u.id === id);
       if (!unit) return;
       const freePromos = buildFreePromotions(unit);
-      this.defenderStack.push({
+
+      const entry = {
         ...unit,
         hp: COMBAT_GLOBALS.maxHP,
         promotions: freePromos,
@@ -128,13 +180,40 @@ export function combatCalculator() {
         editingStrength: false,
         editingHP: false,
         instanceId: Date.now() + Math.random(),
-      });
+      };
+
+      if (isPrepend) {
+        this.defenderStack.unshift(entry);
+      } else {
+        this.defenderStack.push(entry);
+      }
+
       this.autoSimulate();
     },
 
     // Keep legacy methods for backward-compat
     addAttacker() { this.addAttackerById(this.selectedAttackerUnit); },
     addDefender() { this.addDefenderById(this.selectedDefenderUnit); },
+
+    // fortsnek: Swap stacks
+    swapStacks() {
+      const oldAttackers = this.attackerStack;
+      const oldDefenders = this.defenderStack;
+      const allowedAttackers = this.availableAttackerUnits.map(u => u.id);
+      this.attackerStack = oldDefenders.filter(entry => allowedAttackers.includes(entry.id));
+      this.defenderStack = oldAttackers;
+      // Swap out context.
+      // But don't swap between sea/land.
+      if (this.combatType === 'sea') {
+        this.attackCombatType = 'sea';
+      }
+      if (this.attackCombatType === 'sea') {
+        this.attackCombatType = this.combatType;
+      }
+      [this.combatType, this.attackCombatType] = [this.attackCombatType, this.combatType];
+      [this.terrain, this.attackTerrain] = [this.attackTerrain, this.terrain];
+      this.autoSimulate();
+    },
 
     // Switch combat type and remove incompatible units from both stacks
     setCombatType(type) {
@@ -175,14 +254,14 @@ export function combatCalculator() {
       this.autoSimulate();
     },
     decrementCount(stack, idx) {
-      if (stack[idx].count > 1) {
+      if (stack[idx].count > 0) {
         stack[idx].count--;
         this.autoSimulate();
       }
     },
     setCount(stack, idx, value) {
       const n = parseInt(value, 10);
-      stack[idx].count = (isNaN(n) || n < 1) ? 1 : n;
+      stack[idx].count = (isNaN(n) || n < 0) ? 0 : n;
       stack[idx].editingCount = false;
       this.autoSimulate();
     },
@@ -243,10 +322,10 @@ export function combatCalculator() {
 
     // Total unit counts (expanded by count)
     get totalAttackerCount() {
-      return this.attackerStack.reduce((s, u) => s + (u.count || 1), 0);
+      return this.attackerStack.reduce((s, u) => s + u.count, 0);
     },
     get totalDefenderCount() {
-      return this.defenderStack.reduce((s, u) => s + (u.count || 1), 0);
+      return this.defenderStack.reduce((s, u) => s + u.count, 0);
     },
 
     // Toggle promotion on a unit
@@ -462,7 +541,7 @@ export function combatCalculator() {
         const expanded = [];
         const mapping = [];
         for (let i = 0; i < stack.length; i++) {
-          const count = stack[i].count || 1;
+          const count = stack[i].count;
           for (let c = 0; c < count; c++) {
             expanded.push(stack[i]);
             mapping.push(i);
@@ -507,9 +586,232 @@ export function combatCalculator() {
         this._worker = null;
       }
     },
+  
+    // fortsnek: Load state from URL. Called by Alpine.
+    init() {
+      this._loadUrlState();
+    },
+    _loadUrlState() {
+      const url = new URL(window.location.href);
+      const stateStr = url.searchParams.get('s');
+      if (stateStr.length > 0) {
+        var stateBlob;
+        try {
+          stateBlob = Uint8Array.fromBase64(stateStr, { alphabet: "base64url" });
+        } catch(err) {
+          alert("Could not decode state string.");
+          return;
+        }
+        decompress(stateBlob).then(blob => {
+          blob = new Uint8Array(blob);
+          var offset = 0;
+          function readInteger() {
+            var n = 0;
+            var shift = 0;
+            var b = 0;
+            do {
+              if (offset >= blob.length)
+                throw new Error("Unexpected end of data.");
+              b = blob[offset++];
+              n |= (b & 0x7F) << shift;
+              shift += 7;
+            } while(b >= 0x80);
+            return n;
+          }
+          
+          const version = readInteger();
+          if (version > kStateSerialisationVersion) {
+            throw new Error("Unrecognised version.");
+          }
+          
+          //alert("Version correct.");
+          
+          function readIdString(type) {
+            const i = readInteger();
+            if (i < kStateSerialisationStringLists[type].length)
+              return kStateSerialisationStringLists[type][i];
+            else
+              throw new Error("Bad string index.");
+          }
+          
+          function readIdStringList(type) {
+            const n = readInteger();
+            if (n > 1000)
+              throw new Error("Unexpectedly huge array size.");
+            var L = [];
+            for (let i = 0; i < n; ++i) {
+              L.push(readIdString(type));
+            }
+            return L;
+          }
+    
+          const attackMode = readIdString("attackMode");
+          const combatType = readIdString("combatType");
+          const terrain = readIdString("terrain");
+          const attackCombatType = readIdString("combatType");
+          const attackTerrain = readIdString("terrain");
+          const seaTerrain = readIdString("seaTerrain");
+          const cityBuildings = readIdString("cityBuildings");
+          const cityCulture = readIdString("cityCulture");
+          const attackPenalty = readIdString("attackPenalty");
+          
+          function readStack() {
+            var stack = [];
+            const n = readInteger();
+            if (n > 1000)
+              throw new Error("Unexpectedly huge array size.");
+            if (n > 0)
+            {
+              //console.log(n)
+              const healthConstant = readInteger();
+              const fortifyConstant = readInteger();
+
+              for (let i = 0; i < n; ++i) {
+                const id = readIdString("units");
+                const unit = UNITS.find(u => u.id === id);
+                if (unit === undefined)
+                  throw new Error("Unrecognised unit id.");
+                const freePromos = buildFreePromotions(unit);
+                stack.push({
+                  ...unit,
+                  hp: healthConstant < 127 ? healthConstant : readInteger(),
+                  promotions: freePromos.concat(readIdStringList("promotions").map(id => PROMOTIONS.find(p => p.id === id))),
+                  _freePromoIds: new Set(freePromos.map(p => p.id)),
+                  fortificationBonus: fortifyConstant < 127 ? fortifyConstant : readInteger(),
+                  count: readInteger(),
+                  editingCount: false,
+                  editingStrength: false,
+                  editingHP: false,
+                  instanceId: Date.now() + Math.random(),
+                });
+              }
+            }
+            return stack;
+          }
+          
+          const attackerStack = readStack();
+          const defenderStack = readStack();
+          
+          if (offset != blob.length)
+            throw new Error("Unread bytes at end of blob.");
+          
+          this.attackMode = attackMode;
+          this.combatType = combatType;
+          this.terrain = terrain;
+          this.attackCombatType = attackCombatType;
+          this.attackTerrain = attackTerrain;
+          this.seaTerrain = seaTerrain;
+          this.cityBuildings = cityBuildings;
+          this.cityCulture = cityCulture;
+          this.attackPenalty = attackPenalty;
+          this.attackerStack = attackerStack;
+          this.defenderStack = defenderStack;
+          this.autoSimulate();
+        }, err => {
+          alert("Could not decompress state string: " + err.message);
+        }).catch(err => {
+          alert("Could not use state string: " + err.message);
+        });
+      }
+    },
+    
+    // fortsnek: Store state in URL
+    _updateUrlState() {
+      var blob = [];
+      
+      // Compact representation
+      function writeInteger(n) {
+        n = Math.max(0, n);
+        do {
+          const next = n >> 7;
+          blob.push((n & 0x7F) | (next > 0 ? 0x80 : 0));
+          n = next;
+        } while(n > 0);
+      }
+      
+      // Preload strings for compact state representation. Basically, a compression dictionary.
+      var stringTables = {};
+      writeInteger(kStateSerialisationVersion);
+      for (const [type, L] of Object.entries(kStateSerialisationStringLists)) {
+        stringTables[type] = {};
+        for (const [i, s] of L.entries()) {
+          stringTables[type][s] = i;
+        }
+      }
+    
+      // NOTE: String must have been already preloaded.
+      function writeIdString(type, s) {
+        writeInteger(stringTables[type][s]);
+      }
+      
+      function writeIdStringList(type, L) {
+        writeInteger(L.length);
+        for (const id of L)
+          writeIdString(type, id);
+      }
+      
+      writeIdString("attackMode", this.attackMode);
+      writeIdString("combatType", this.combatType);
+      writeIdString("terrain", this.terrain);
+      writeIdString("combatType", this.attackCombatType);
+      writeIdString("terrain", this.attackTerrain);
+      writeIdString("seaTerrain", this.seaTerrain);
+      writeIdString("cityBuildings", this.cityBuildings);
+      writeIdString("cityCulture", this.cityCulture);
+      writeIdString("attackPenalty", this.attackPenalty);
+      
+      function writeStack(stack) {
+        writeInteger(stack.length);
+
+        if (stack.length > 0)
+        {
+          const hasConstantHealth = stack.every(entry => entry.hp === stack[0].hp);
+          writeInteger(hasConstantHealth ? stack[0].hp : 127);
+
+          const hasConstantFortify = stack.every(entry => entry.fortificationBonus === stack[0].fortificationBonus);
+          writeInteger(hasConstantFortify ? stack[0].fortificationBonus : 127); // 127, marker for varying fortify
+
+          for (const unit of stack) {
+            writeIdString("units", unit.id);
+            if (!hasConstantHealth) {
+              writeInteger(unit.hp);
+            }
+            const freePromos = buildFreePromotions(unit).map(i => i.id);
+            writeIdStringList("promotions", unit.promotions.map(i => i.id).filter(id => !freePromos.includes(id)));
+            if (!hasConstantFortify) {
+              writeInteger(unit.fortificationBonus);
+            }
+            writeInteger(unit.count);
+          }
+        }
+      }
+      
+      writeStack(this.attackerStack);
+      writeStack(this.defenderStack);
+      
+      //console.log(blob)
+      
+      const url = new URL(window.location.href);
+      //url.searchParams.set('state', new Uint8Array(blob).toBase64());
+      //window.history.replaceState(null, null, url);
+      compress(new Uint8Array(blob)).then(blob => {
+        //console.log(new Uint8Array(blob));
+        url.searchParams.set('s', new Uint8Array(blob).toBase64({ alphabet: "base64url", omitPadding: true }));
+        window.history.replaceState(null, null, url);
+      });
+      
+      document.title = this.initialTitle + " – "
+        + '[' + this.combatType + "] "
+        + this.attackerStack.map(entry => entry.count + "x" + entry.name).join('+') + " vs "
+        + this.defenderStack.map(entry => entry.count + "x" + entry.name).join('+')
+      ;
+    },
 
     // Auto-simulate on every change
     autoSimulate() {
+      // fortsnek: Store state in URL
+      this._updateUrlState();
+    
       if (this.attackerStack.length === 0 || this.defenderStack.length === 0) {
         this._cancelSimulation();
         this.results = null;
@@ -673,7 +975,7 @@ export function combatCalculator() {
       const remaining = stack.reduce((s, u, i) => {
         return s + rates[i].reduce((s2, r) => s2 + u.strength * r.avgHP / 100, 0);
       }, 0);
-      const total = stack.reduce((s, u) => s + u.strength * (u.count || 1), 0);
+      const total = stack.reduce((s, u) => s + u.strength * u.count, 0);
       return remaining.toFixed(1) + ' / ' + total;
     },
     avgHammersDestroyed(stack, side) {
